@@ -58,3 +58,10 @@ jobs:
           echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  /tmp/trivy.tar.gz" | sha256sum -c -
           tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
           /tmp/trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --quiet "ghcr.io/${{ github.repository }}:latest"
+      - name: Deploy
+        if: ${{ secrets.WATCHTOWER_URL != '' && secrets.WATCHTOWER_TOKEN != '' }}
+        env:
+          WATCHTOWER_URL: ${{ secrets.WATCHTOWER_URL }}
+          WATCHTOWER_TOKEN: ${{ secrets.WATCHTOWER_TOKEN }}
+        run: |
+          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $WATCHTOWER_TOKEN" "$WATCHTOWER_URL"
