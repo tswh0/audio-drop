@@ -67,9 +67,9 @@ jobs:
           tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
           /tmp/trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --quiet "ghcr.io/${{ github.repository }}:latest"
       - name: Deploy
-        if: ${{ secrets.WATCHTOWER_URL != '' && secrets.WATCHTOWER_TOKEN != '' }}
         env:
           WATCHTOWER_URL: ${{ secrets.WATCHTOWER_URL }}
           WATCHTOWER_TOKEN: ${{ secrets.WATCHTOWER_TOKEN }}
         run: |
+          [ -n "$WATCHTOWER_URL" ] && [ -n "$WATCHTOWER_TOKEN" ] || exit 0
           curl --fail-with-body -sS -X POST -H "Authorization: Bearer $WATCHTOWER_TOKEN" "$WATCHTOWER_URL"
