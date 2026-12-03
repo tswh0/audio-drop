@@ -169,16 +169,26 @@ class LimitTests(unittest.TestCase):
 
 
 class RequestTests(unittest.TestCase):
-    def test_real_ip_wins_over_forwarded_for(self):
+    def test_client_ip_uses_remote_addr(self):
         with audio.app.test_request_context(
-            "/", headers={"X-Real-IP": "1.2.3.4", "X-Forwarded-For": "9.9.9.9"}
+            "/",
+            environ_base={"REMOTE_ADDR": "1.2.3.4"},
+            headers={"X-Real-IP": "9.9.9.9", "X-Forwarded-For": "8.8.8.8"},
         ):
             self.assertEqual(audio.client_ip(), "1.2.3.4")
 
     def test_health_and_config(self):
         client = audio.app.test_client()
         self.assertEqual(client.get("/healthz").data, b"ok")
-        self.assertEqual(client.get("/api/config").get_json(), {"language": "en", "expert": False})
+        self.assertEqual(
+            client.get("/api/config").get_json(),
+            {"language": "en", "expert": False, "version": audio.VERSION},
+        )
+        self.assertIn(b'<html lang="en">', client.get("/").data)
+
+    def test_update_ignores_purged_job(self):
+        audio.update("missing", status="error")
+        self.assertNotIn("missing", audio.jobs)
 
 
 if __name__ == "__main__":

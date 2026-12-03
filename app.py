@@ -11,7 +11,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, Response, abort, jsonify, request, send_file
+from werkzeug.exceptions import HTTPException
 from mutagen.flac import Picture
 from mutagen.id3 import APIC, COMM, ID3, TALB, TDRC, TIT2, TPE1
 from mutagen.mp4 import MP4, MP4Cover
@@ -30,7 +31,12 @@ MAX_JOBS = int(os.environ.get("MAX_JOBS", 20))
 RATE_LIMIT = int(os.environ.get("RATE_LIMIT", 10))
 RATE_WINDOW = 60
 JOB_TTL = 30 * 60
+MAX_COVER_BYTES = 5 * 1024 * 1024
 COOKIES = os.environ.get("COOKIES_FILE", "")
+
+
+class BadRequest(ValueError):
+    pass
 
 LANGUAGE = os.environ.get("LANGUAGE", "de").strip().lower()
 if LANGUAGE not in {"de", "en"}:
@@ -118,7 +124,8 @@ hits_lock = threading.Lock()
 
 def update(jid, **fields):
     with jobs_lock:
-        jobs[jid].update(fields)
+        if jid in jobs:
+            jobs[jid].update(fields)
 
 
 def purge():
@@ -184,11 +191,6 @@ def clean_tag(value):
 
 
 def client_ip():
-    for header in ("X-Real-IP", "CF-Connecting-IP", "X-Forwarded-For"):
-        for part in request.headers.get(header, "").split(","):
-            ip = re.sub(r"[^0-9A-Fa-f:.]", "", part.strip())[:64]
-            if ip:
-                return ip
     return re.sub(r"[^0-9A-Fa-f:.]", "", request.remote_addr or "")[:64] or "-"
 
 
@@ -196,13 +198,13 @@ def parse_url(raw):
     parsed = urlparse((raw or "").strip())
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"} or host not in ALLOWED_HOSTS:
-        raise ValueError(t("bad_url"))
+        raise BadRequest(t("bad_url"))
 
     query = parse_qs(parsed.query)
     video_path = parsed.path.startswith(("/shorts/", "/live/", "/embed/"))
     short_link = host in {"youtu.be", "www.youtu.be"}
     if "list" in query and "v" not in query and not video_path and not short_link:
-        raise ValueError(t("playlist"))
+        raise BadRequest(t("playlist"))
 
     return parsed.geturl()
 
@@ -250,15 +252,23 @@ def artwork(info, tmp):
         return None
 
     try:
-        response = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
-        response.raise_for_status()
+        with requests.get(url, timeout=20, stream=True, headers={"User-Agent": "Mozilla/5.0"}) as response:
+            response.raise_for_status()
+            chunks = []
+            total = 0
+            for chunk in response.iter_content(65536):
+                total += len(chunk)
+                if total > MAX_COVER_BYTES:
+                    return None
+                chunks.append(chunk)
 
         source = os.path.join(tmp, "cover.bin")
         target = os.path.join(tmp, "cover.jpg")
-        Path(source).write_bytes(response.content)
+        Path(source).write_bytes(b"".join(chunks))
         subprocess.run(
             [
                 FFMPEG,
+                "-nostdin",
                 "-y",
                 "-loglevel",
                 "error",
@@ -272,6 +282,7 @@ def artwork(info, tmp):
                 "4",
                 target,
             ],
+            stdin=subprocess.DEVNULL,
             check=True,
             timeout=60,
         )
@@ -284,6 +295,7 @@ def artwork(info, tmp):
 def probe_codec(path):
     result = subprocess.run(
         [FFPROBE, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", path],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=60,
@@ -310,7 +322,8 @@ def encode(source, fmt, quality, tmp):
 
     target = os.path.join(tmp, f"audio.{ext}")
     subprocess.run(
-        [FFMPEG, "-y", "-loglevel", "error", "-i", source, "-vn", "-map", "0:a:0", "-map_metadata", "-1", *args, target],
+        [FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-i", source, "-vn", "-map", "0:a:0", "-map_metadata", "-1", *args, target],
+        stdin=subprocess.DEVNULL,
         check=True,
         timeout=900,
     )
@@ -437,6 +450,10 @@ def run_job(jid, url, fmt, quality):
 
             update(jid, phase=t("converting"), progress=75)
             target, ext = encode(source, fmt, quality, tmp)
+            try:
+                os.remove(source)
+            except OSError:
+                pass
 
             update(jid, phase=t("tagging"), progress=90)
             title, artist, album, date = metadata(info)
@@ -490,25 +507,19 @@ def send_job(job):
     )
 
 
+INDEX_HTML = Path(app.static_folder, "index.html").read_text(encoding="utf-8").replace(
+    '<html lang="de">', f'<html lang="{LANGUAGE}">', 1
+)
+
+
 @app.get("/")
 def index():
-    return app.send_static_file("index.html")
+    return Response(INDEX_HTML, mimetype="text/html")
 
 
 @app.get("/healthz")
 def health():
     return "ok"
-
-
-@app.get("/api/client")
-def api_client():
-    return jsonify(
-        ip=client_ip(),
-        remote=request.remote_addr,
-        x_real_ip=request.headers.get("X-Real-IP"),
-        cf_connecting_ip=request.headers.get("CF-Connecting-IP"),
-        x_forwarded_for=request.headers.get("X-Forwarded-For"),
-    )
 
 
 @app.get("/api/config")
@@ -525,7 +536,7 @@ def convert():
     fmt = request.form.get("format", "mp3")
 
     if fmt not in {"original", *QUALITIES}:
-        raise ValueError(t("bad_format"))
+        raise BadRequest(t("bad_format"))
 
     quality = None
     if fmt != "original":
@@ -533,9 +544,9 @@ def convert():
             try:
                 quality = int(request.form.get("quality"))
             except (TypeError, ValueError):
-                raise ValueError(t("bad_quality"))
+                raise BadRequest(t("bad_quality"))
             if quality not in QUALITIES[fmt]:
-                raise ValueError(t("bad_quality"))
+                raise BadRequest(t("bad_quality"))
         else:
             quality = max(QUALITIES[fmt])
 
@@ -562,7 +573,6 @@ def convert():
 
 @app.get("/api/job/<jid>")
 def job_status(jid):
-    purge()
     with jobs_lock:
         job = jobs.get(jid)
         if not job:
@@ -577,47 +587,51 @@ def job_status(jid):
 
 @app.get("/api/job/<jid>/file")
 def job_file(jid):
-    purge()
     with jobs_lock:
         job = jobs.get(jid)
         if not job or job.get("status") != "ready" or not os.path.isfile(job.get("path", "")):
             abort(404)
-        return send_job(job)
+        snapshot = dict(job)
+    return send_job(snapshot)
 
 
 @app.post("/api/job/<jid>/download")
 def job_download(jid):
-    purge()
     with jobs_lock:
         job = jobs.get(jid)
         if not job or job.get("status") != "ready" or not os.path.isfile(job.get("path", "")):
             abort(404)
+        snapshot = dict(job)
 
-        if EXPERT:
-            title = clean_tag(request.form.get("title"))
-            artist = clean_tag(request.form.get("artist"))
-            album = clean_tag(request.form.get("album"))
-            if not title or not artist:
-                raise ValueError(t("meta_required"))
-            if any(len(value) > 200 for value in (title, artist, album)):
-                raise ValueError(t("meta_long"))
+    if EXPERT:
+        title = clean_tag(request.form.get("title"))
+        artist = clean_tag(request.form.get("artist"))
+        album = clean_tag(request.form.get("album"))
+        if not title or not artist:
+            raise BadRequest(t("meta_required"))
+        if any(len(value) > 200 for value in (title, artist, album)):
+            raise BadRequest(t("meta_long"))
 
-            write_tags(
-                job["path"],
-                job["ext"],
-                title,
-                artist,
-                album,
-                job.get("date") or "",
-                job.get("url") or "",
-                job.get("cover"),
-            )
-            job["filename"] = filename(artist, title, job["ext"])
+        write_tags(
+            snapshot["path"],
+            snapshot["ext"],
+            title,
+            artist,
+            album,
+            snapshot.get("date") or "",
+            snapshot.get("url") or "",
+            snapshot.get("cover"),
+        )
+        snapshot["filename"] = filename(artist, title, snapshot["ext"])
+        snapshot["title"] = title
+        snapshot["artist"] = artist
+        snapshot["album"] = album
+        update(jid, filename=snapshot["filename"], title=title, artist=artist, album=album)
 
-        return send_job(job)
+    return send_job(snapshot)
 
 
-@app.errorhandler(ValueError)
+@app.errorhandler(BadRequest)
 def bad_request(exc):
     return jsonify({"error": str(exc)}), 400
 
@@ -625,6 +639,14 @@ def bad_request(exc):
 @app.errorhandler(413)
 def too_large(exc):
     return jsonify({"error": t("too_large")}), 413
+
+
+@app.errorhandler(Exception)
+def server_error(exc):
+    if isinstance(exc, HTTPException):
+        return exc
+    app.logger.exception("unhandled error")
+    return jsonify({"error": t("failed")}), 500
 
 
 @app.after_request

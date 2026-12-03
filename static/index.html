@@ -29,7 +29,7 @@
       <div class="vstack gap-4">
         <label data-field><span data-i18n="link">YouTube-Link</span>
           <div class="input-row">
-            <input type="url" name="url" placeholder="https://www.youtube.com/watch?v=…" required autocomplete="off" spellcheck="false">
+            <input type="url" name="url" placeholder="https://www.youtube.com/watch?v=…" required autocomplete="off" autocapitalize="off" enterkeyhint="go" spellcheck="false">
             <button type="button" class="outline small paste" data-i18n="paste">Einfügen</button>
           </div>
         </label>
@@ -50,11 +50,12 @@
 
     <div class="progress" hidden>
       <div class="bar" role="progressbar" aria-label="Konvertierungsfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-      <p class="phase"><span class="phase-label">Wird gestartet …</span><span class="phase-value">0%</span></p>
+      <p class="phase" role="status"><span class="phase-label">Wird gestartet …</span><span class="phase-value">0%</span></p>
     </div>
-    <p class="notice" hidden></p>
+    <a class="save-link" hidden download data-i18n="save_file">Datei speichern</a>
+    <p class="notice" role="alert" hidden></p>
 
-    <form id="meta" class="meta" hidden>
+    <form id="meta" class="meta" method="post" hidden>
       <div class="vstack gap-4">
         <label data-field><span data-i18n="meta_title">Titel</span>
           <input type="text" name="title" maxlength="200" required autocomplete="off">

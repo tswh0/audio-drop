@@ -25,6 +25,7 @@ RUN rm -rf /usr/local/lib/python3.13/site-packages/pip \
         /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
         /usr/local/lib/python3.13/ensurepip \
         /usr/local/bin/pip* \
+    && python -m compileall -q /usr/local/lib/python3.13/site-packages \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app
 

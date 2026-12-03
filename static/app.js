@@ -6,14 +6,18 @@ const pasteButton = form.querySelector('.paste');
 const qualityField = quality.closest('label');
 const button = document.getElementById('convert-button');
 const metaForm = document.getElementById('meta');
-const metaButton = metaForm.querySelector('button');
 const progress = document.querySelector('.progress');
 const bar = progress.querySelector('.bar');
 const fill = bar.firstElementChild;
 const label = progress.querySelector('.phase-label');
 const value = progress.querySelector('.phase-value');
+const saveLink = document.querySelector('.save-link');
 const notice = document.querySelector('.notice');
 const versionBadge = document.querySelector('.version');
+
+const JOB_KEY = 'audio-drop:job';
+const FORMAT_KEY = 'audio-drop:format';
+const QUALITY_KEY = 'audio-drop:quality';
 
 const STRINGS = {
   de: {
@@ -22,14 +26,16 @@ const STRINGS = {
     format: 'Format',
     format_original: 'Original (keine Neukodierung)',
     quality: 'Qualität',
+    source: 'Original',
     convert: 'Konvertieren',
     paste: 'Einfügen',
     paste_empty: 'Zwischenablage ist leer.',
     paste_failed: 'Zwischenablage nicht verfügbar – bitte manuell einfügen.',
+    progress_label: 'Konvertierungsfortschritt',
     starting: 'Wird gestartet …',
     ready_download: 'Fertig. Download startet.',
     ready_edit: 'Fertig. Metadaten prüfen und herunterladen.',
-    download_started: 'Download startet …',
+    save_file: 'Datei speichern',
     meta_title: 'Titel',
     meta_artist: 'Künstler',
     meta_album: 'Album',
@@ -44,14 +50,16 @@ const STRINGS = {
     format: 'Format',
     format_original: 'Original (no re-encode)',
     quality: 'Quality',
+    source: 'Source',
     convert: 'Convert',
     paste: 'Paste',
     paste_empty: 'Clipboard is empty.',
     paste_failed: 'Clipboard unavailable — paste manually.',
+    progress_label: 'Conversion progress',
     starting: 'Starting …',
     ready_download: 'Ready. Your download starts now.',
     ready_edit: 'Ready. Check the metadata and download.',
-    download_started: 'Download starts …',
+    save_file: 'Save file',
     meta_title: 'Title',
     meta_artist: 'Artist',
     meta_album: 'Album',
@@ -69,9 +77,8 @@ const QUALITIES = {
   opus: [192, 160, 128, 96],
 };
 
-let language = 'de';
+let language = document.documentElement.lang === 'en' ? 'en' : 'de';
 let expert = false;
-let currentFilename = 'audio';
 
 function ui(key) {
   return STRINGS[language][key] || STRINGS.de[key] || key;
@@ -79,6 +86,7 @@ function ui(key) {
 
 function applyLanguage() {
   document.documentElement.lang = language;
+  bar.setAttribute('aria-label', ui('progress_label'));
   document.querySelectorAll('[data-i18n]').forEach((element) => {
     const text = STRINGS[language][element.dataset.i18n];
     if (text) element.textContent = text;
@@ -87,11 +95,16 @@ function applyLanguage() {
 
 function syncQuality() {
   const values = QUALITIES[format.value] || [];
+  let saved = null;
+  try {
+    saved = localStorage.getItem(QUALITY_KEY);
+  } catch {}
   quality.replaceChildren(
     ...(values.length
       ? values.map((points) => new Option(`${points} kbps`, points))
-      : [new Option('Source', '')])
+      : [new Option(ui('source'), '')])
   );
+  if (saved && values.includes(Number(saved))) quality.value = saved;
   quality.disabled = values.length === 0;
   qualityField.hidden = !expert || values.length === 0;
 }
@@ -104,9 +117,17 @@ function setProgress(percent, text) {
   if (text !== undefined) label.textContent = text;
 }
 
+function clearJob() {
+  try {
+    sessionStorage.removeItem(JOB_KEY);
+  } catch {}
+}
+
 function reset() {
+  clearJob();
   button.disabled = false;
   progress.hidden = true;
+  saveLink.hidden = true;
   metaForm.hidden = true;
   fill.style.width = '0%';
   delete document.body.dataset.state;
@@ -122,25 +143,16 @@ function fail(message) {
   showNotice(message);
 }
 
-function saveBlob(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-async function poll(id) {
+async function poll(id, failures = 0) {
   let job;
   try {
     const response = await fetch(`/api/job/${id}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error(ui('job_gone'));
+    if (response.status === 404) return fail(ui('job_gone'));
+    if (!response.ok) throw new Error(ui('request_failed'));
     job = await response.json();
-  } catch (error) {
-    return fail(error.message);
+  } catch {
+    if (failures < 3) return setTimeout(() => poll(id, failures + 1), 1500);
+    return fail(ui('unreachable'));
   }
 
   if (job.status === 'error') return fail(job.error || ui('request_failed'));
@@ -148,8 +160,9 @@ async function poll(id) {
   setProgress(job.progress, job.phase || ui('starting'));
 
   if (job.status === 'ready') {
+    clearJob();
     document.body.dataset.state = 'ready';
-    currentFilename = job.filename || currentFilename;
+    button.disabled = false;
     if (expert) {
       metaForm.action = `/api/job/${id}/download`;
       metaForm.elements.title.value = job.title || '';
@@ -157,19 +170,40 @@ async function poll(id) {
       metaForm.elements.album.value = job.album || '';
       metaForm.hidden = false;
       setProgress(100, ui('ready_edit'));
-      button.disabled = false;
+      metaForm.scrollIntoView({ block: 'nearest' });
+      metaForm.elements.title.focus();
     } else {
+      const fileUrl = `/api/job/${id}/file`;
+      saveLink.href = fileUrl;
+      if (job.filename) saveLink.download = job.filename;
+      saveLink.hidden = false;
       setProgress(100, ui('ready_download'));
-      window.location.assign(`/api/job/${id}/file`);
-      setTimeout(reset, 2500);
+      window.location.assign(fileUrl);
     }
     return;
   }
 
-  setTimeout(() => poll(id), 700);
+  setTimeout(() => poll(id, 0), 700);
 }
 
-format.addEventListener('change', syncQuality);
+try {
+  const savedFormat = localStorage.getItem(FORMAT_KEY);
+  if (savedFormat && Object.hasOwn(QUALITIES, savedFormat)) format.value = savedFormat;
+} catch {}
+
+format.addEventListener('change', () => {
+  try {
+    localStorage.setItem(FORMAT_KEY, format.value);
+  } catch {}
+  syncQuality();
+});
+
+quality.addEventListener('change', () => {
+  try {
+    localStorage.setItem(QUALITY_KEY, quality.value);
+  } catch {}
+});
+
 syncQuality();
 
 pasteButton.addEventListener('click', async () => {
@@ -193,6 +227,7 @@ pasteButton.addEventListener('click', async () => {
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   notice.hidden = true;
+  saveLink.hidden = true;
   metaForm.hidden = true;
   progress.hidden = false;
   document.body.dataset.state = 'working';
@@ -200,44 +235,19 @@ form.addEventListener('submit', async (event) => {
   button.disabled = true;
 
   let response;
-  let data;
   try {
     response = await fetch('/api/convert', { method: 'POST', body: new FormData(form) });
-    data = await response.json();
   } catch {
     return fail(ui('unreachable'));
   }
 
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) return fail(data.error || ui('request_failed'));
-  poll(data.id);
-});
 
-metaForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  metaButton.disabled = true;
-  setProgress(100, ui('download_started'));
-
-  let response;
   try {
-    response = await fetch(metaForm.action, { method: 'POST', body: new FormData(metaForm) });
-  } catch {
-    metaButton.disabled = false;
-    return fail(ui('unreachable'));
-  }
-
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    metaButton.disabled = false;
-    return fail(data.error || ui('request_failed'));
-  }
-
-  const disposition = response.headers.get('Content-Disposition') || '';
-  const utf8 = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-  const plain = disposition.match(/filename="([^"]+)"/i);
-  const name = utf8 ? decodeURIComponent(utf8[1]) : plain ? plain[1] : currentFilename;
-
-  saveBlob(await response.blob(), name);
-  metaButton.disabled = false;
+    sessionStorage.setItem(JOB_KEY, data.id);
+  } catch {}
+  poll(data.id);
 });
 
 (async () => {
@@ -252,9 +262,16 @@ metaForm.addEventListener('submit', async (event) => {
         versionBadge.hidden = false;
       }
     }
-  } catch {
-    // keep the German defaults
-  }
+  } catch {}
   applyLanguage();
   syncQuality();
+  try {
+    const pending = sessionStorage.getItem(JOB_KEY);
+    if (pending) {
+      progress.hidden = false;
+      document.body.dataset.state = 'working';
+      button.disabled = true;
+      poll(pending);
+    }
+  } catch {}
 })();

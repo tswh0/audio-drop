@@ -89,10 +89,11 @@ select,
 input[type="url"],
 input[type="text"] {
   width: 100%;
+  font-size: max(16px, 1rem);
 }
 input[type="url"] {
   font-family: var(--font-mono);
-  font-size: .85em;
+  font-size: max(16px, .85em);
 }
 .input-row {
   display: flex;
@@ -117,21 +118,19 @@ article.card button {
 }
 article.card button:not(.outline) {
   width: 100%;
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  border-color: var(--primary);
-}
-article.card button:not(.outline):hover {
-  background-color: color-mix(in srgb, var(--primary), #000 12%);
-  transform: translateY(-1px);
-}
-article.card button:not(.outline):active {
-  transform: translateY(0) scale(.99);
 }
 article.card button:not(.outline):disabled {
   opacity: .55;
   cursor: progress;
-  transform: none;
+}
+.save-link {
+  display: inline-block;
+  margin-top: .75rem;
+  font-size: var(--text-7);
+  font-weight: 500;
+}
+.save-link[hidden] {
+  display: none;
 }
 .bar {
   height: .4rem;

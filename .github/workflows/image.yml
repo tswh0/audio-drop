@@ -38,15 +38,14 @@ jobs:
             type=raw,value=latest
           labels: |
             org.opencontainers.image.licenses=MIT
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
-          build-args: APP_VERSION=${{ steps.version.outputs.value }}
+          push: false
           load: true
-          sbom: true
-          provenance: true
-          tags: ${{ steps.meta.outputs.tags }}
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
+          tags: ghcr.io/${{ github.repository }}:latest
           labels: ${{ steps.meta.outputs.labels }}
       - name: Smoke test
         env:
@@ -54,7 +53,15 @@ jobs:
         run: |
           docker run --rm "$IMAGE" ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame
           docker run --rm "$IMAGE" ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libopus
+          docker run --rm "$IMAGE" ffmpeg -hide_banner -encoders 2>/dev/null | grep -q " aac "
           docker run --rm "$IMAGE" python -c "import flask, mutagen, requests, waitress, yt_dlp; print('imports ok')"
+          cid=$(docker run -d --rm -p 127.0.0.1:18080:8080 "$IMAGE")
+          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            curl -sf http://127.0.0.1:18080/healthz | grep -qx ok && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18080/healthz | grep -qx ok
       - name: Size
         run: |
           docker image inspect ghcr.io/${{ github.repository }}:latest --format '{{.Size}}' | awk '{printf "image size: %.1f MB\n", $1/1000000}'
@@ -66,10 +73,20 @@ jobs:
           echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  /tmp/trivy.tar.gz" | sha256sum -c -
           tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
           /tmp/trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --quiet "ghcr.io/${{ github.repository }}:latest"
+      - name: Push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          build-args: APP_VERSION=${{ steps.version.outputs.value }}
+          sbom: true
+          provenance: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
       - name: Deploy
         env:
           WATCHTOWER_URL: ${{ secrets.WATCHTOWER_URL }}
           WATCHTOWER_TOKEN: ${{ secrets.WATCHTOWER_TOKEN }}
         run: |
           [ -n "$WATCHTOWER_URL" ] && [ -n "$WATCHTOWER_TOKEN" ] || exit 0
-          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $WATCHTOWER_TOKEN" "$WATCHTOWER_URL"
+          curl --fail-with-body --max-time 60 -sS -X POST -H "Authorization: Bearer $WATCHTOWER_TOKEN" "$WATCHTOWER_URL"

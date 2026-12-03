@@ -10,7 +10,9 @@
     },
     {
       "matchPackageNames": ["yt-dlp"],
-      "prPriority": 10
+      "prPriority": 10,
+      "schedule": ["before 6am"],
+      "automerge": true
     }
   ]
 }
