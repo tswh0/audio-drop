@@ -168,8 +168,9 @@ article.card button:not(.outline):disabled {
 }
 .notice {
   margin: 1.1rem 0 0;
-  font-size: var(--text-7);
-  color: var(--danger);
+}
+.notice[hidden] {
+  display: none;
 }
 .meta {
   margin-top: 1.25rem;
