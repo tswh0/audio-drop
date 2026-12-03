@@ -36,6 +36,7 @@ LANGUAGE = os.environ.get("LANGUAGE", "de").strip().lower()
 if LANGUAGE not in {"de", "en"}:
     LANGUAGE = "de"
 EXPERT = os.environ.get("EXPERT_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+VERSION = os.environ.get("APP_VERSION", "").strip()
 
 MESSAGES = {
     "de": {
@@ -512,7 +513,7 @@ def api_client():
 
 @app.get("/api/config")
 def client_config():
-    return jsonify({"language": LANGUAGE, "expert": EXPERT})
+    return jsonify({"language": LANGUAGE, "expert": EXPERT, "version": VERSION})
 
 
 @app.post("/api/convert")

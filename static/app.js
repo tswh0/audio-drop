@@ -13,6 +13,7 @@ const fill = bar.firstElementChild;
 const label = progress.querySelector('.phase-label');
 const value = progress.querySelector('.phase-value');
 const notice = document.querySelector('.notice');
+const versionBadge = document.querySelector('.version');
 
 const STRINGS = {
   de: {
@@ -246,6 +247,10 @@ metaForm.addEventListener('submit', async (event) => {
       const config = await response.json();
       expert = Boolean(config.expert);
       language = config.language === 'en' ? 'en' : 'de';
+      if (config.version) {
+        versionBadge.textContent = config.version;
+        versionBadge.hidden = false;
+      }
     }
   } catch {
     // keep the German defaults
