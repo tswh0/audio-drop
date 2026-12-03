@@ -303,7 +303,7 @@ def probe_codec(path):
     return result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
 
 
-def encode(source, fmt, quality, tmp):
+def encode(source, fmt, quality, tmp, duration=0, on_progress=None):
     codec = probe_codec(source)
 
     if fmt == "original":
@@ -321,12 +321,43 @@ def encode(source, fmt, quality, tmp):
         ext, args = "opus", ["-c:a", "libopus", "-b:a", f"{quality}k", "-vbr", "on"]
 
     target = os.path.join(tmp, f"audio.{ext}")
-    subprocess.run(
-        [FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-i", source, "-vn", "-map", "0:a:0", "-map_metadata", "-1", *args, target],
-        stdin=subprocess.DEVNULL,
-        check=True,
-        timeout=900,
-    )
+    cmd = [
+        FFMPEG,
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-i",
+        source,
+        "-vn",
+        "-map",
+        "0:a:0",
+        "-map_metadata",
+        "-1",
+        *args,
+        target,
+    ]
+    total_us = int((duration or 0) * 1_000_000)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    timer = threading.Timer(900, proc.kill)
+    timer.start()
+    try:
+        if proc.stdout:
+            for line in proc.stdout:
+                if on_progress and total_us and line.startswith("out_time_us="):
+                    raw = line.split("=", 1)[1].strip()
+                    if raw.isdigit():
+                        on_progress(min(1.0, int(raw) / total_us))
+        code = proc.wait()
+    finally:
+        timer.cancel()
+        if proc.stdout:
+            proc.stdout.close()
+    if code != 0:
+        raise subprocess.CalledProcessError(code, cmd)
     return target, ext
 
 
@@ -397,7 +428,7 @@ def filename(artist, title, ext):
     return f"{name[:140].rstrip(' .-') or 'audio'}.{ext}"
 
 
-def fetch(url, jid, tmp):
+def fetch(url, jid, tmp, dl_end=40):
     import yt_dlp
 
     def progress(event):
@@ -405,7 +436,8 @@ def fetch(url, jid, tmp):
             return
         total = event.get("total_bytes") or event.get("total_bytes_estimate") or 0
         if total:
-            update(jid, progress=min(70, int(70 * event.get("downloaded_bytes", 0) / total)))
+            ratio = min(1.0, event.get("downloaded_bytes", 0) / total)
+            update(jid, progress=5 + int((dl_end - 5) * ratio))
 
     options = {
         "format": "bestaudio/best",
@@ -424,7 +456,7 @@ def fetch(url, jid, tmp):
         options["cookiefile"] = COOKIES
 
     with yt_dlp.YoutubeDL(options) as ydl:
-        update(jid, phase=t("reading"))
+        update(jid, phase=t("reading"), progress=2)
         info = ydl.extract_info(url, download=False)
 
         if info.get("_type") == "playlist":
@@ -434,28 +466,36 @@ def fetch(url, jid, tmp):
         if (info.get("duration") or 0) > MAX_DURATION:
             raise ValueError(t("too_long", hours=MAX_DURATION // 3600))
 
-        update(jid, phase=t("downloading"), progress=0)
+        update(jid, phase=t("downloading"), progress=5)
         return ydl.process_ie_result(info, download=True)
 
 
 def run_job(jid, url, fmt, quality):
     tmp = None
+    dl_end = 85 if fmt == "original" else 40
 
     try:
         with slots:
             tmp = tempfile.mkdtemp(prefix="audio-drop-")
             update(jid, tmp=tmp, status="running")
-            info = fetch(url, jid, tmp)
+            info = fetch(url, jid, tmp, dl_end=dl_end)
             source = info["requested_downloads"][0]["filepath"]
 
-            update(jid, phase=t("converting"), progress=75)
-            target, ext = encode(source, fmt, quality, tmp)
+            update(jid, phase=t("converting"), progress=dl_end)
+            target, ext = encode(
+                source,
+                fmt,
+                quality,
+                tmp,
+                duration=info.get("duration") or 0,
+                on_progress=lambda ratio: update(jid, progress=dl_end + int((92 - dl_end) * ratio)),
+            )
             try:
                 os.remove(source)
             except OSError:
                 pass
 
-            update(jid, phase=t("tagging"), progress=90)
+            update(jid, phase=t("tagging"), progress=92)
             title, artist, album, date = metadata(info)
             cover = artwork(info, tmp)
             write_tags(target, ext, title, artist, album, date, url, cover)

@@ -183,7 +183,7 @@ async function poll(id, failures = 0) {
     return;
   }
 
-  setTimeout(() => poll(id, 0), 700);
+  setTimeout(() => poll(id, 0), 400);
 }
 
 try {

@@ -190,6 +190,20 @@ class RequestTests(unittest.TestCase):
         audio.update("missing", status="error")
         self.assertNotIn("missing", audio.jobs)
 
+    def test_encode_reports_ffmpeg_progress(self):
+        import io
+
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = io.StringIO("out_time_us=N/A\nout_time_us=5000000\nout_time_us=10000000\nprogress=end\n")
+        fake_proc.wait.return_value = 0
+        seen = []
+        with mock.patch.object(audio, "probe_codec", return_value="opus"), mock.patch.object(
+            audio.subprocess, "Popen", return_value=fake_proc
+        ):
+            target, ext = audio.encode("/tmp/src.webm", "mp3", 320, "/tmp", duration=10, on_progress=seen.append)
+        self.assertEqual((target, ext), ("/tmp/audio.mp3", "mp3"))
+        self.assertEqual(seen, [0.5, 1.0])
+
 
 if __name__ == "__main__":
     unittest.main()
